@@ -7,7 +7,7 @@ use crate::selection::Selection;
 use crate::search::SearchResult;
 use crate::panes::Pane;
 use crate::language::syntax::{Highlight, HighlightEvent};
-use crate::graphemes::{self, GraphemeCategory};
+use crate::graphemes::{self, GraphemeCategory, EOL, EOL_WHITESPACE};
 use crate::editor::Mode;
 use crate::compositor::Context;
 
@@ -141,7 +141,7 @@ impl View {
 
 
                         if graphemes::grapheme_is_line_ending(&g) {
-                            buffer.put_symbol(" ", x, y, style);
+                            buffer.put_symbol(EOL, x, y, style);
                         } else {
                             buffer.put_symbol(&g, x, y, style);
 
@@ -157,7 +157,7 @@ impl View {
 
             for x in trailing_whitespace {
                 // render trailing whitespace
-                buffer.put_symbol("~", x, y, THEME.get("text.whitespace"));
+                buffer.put_symbol(EOL_WHITESPACE, x, y, THEME.get("text.whitespace"));
             }
         }
 

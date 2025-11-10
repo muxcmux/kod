@@ -50,3 +50,4 @@ mod language;
 mod selection;
 mod view;
 mod textobject;
+mod indent;

@@ -81,8 +81,8 @@ impl Component for StatusLine {
             },
 
             None => {
-                if let Some(lang) = &doc.language {
-                    if let Some(ref icon) = lang.icon {
+                if let Some(lang) = doc.language() {
+                    if let Some(icon) = lang.icon.as_ref() {
                         x = draw_left(icon, x, y, buffer, THEME.get("ui.statusline.filename"));
                     }
                 }

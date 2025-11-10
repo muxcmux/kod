@@ -1,18 +1,12 @@
 use std::collections::HashMap;
-use crate::commands;
-use crate::commands::actions::append_or_replace_string;
-use crate::commands::actions::append_string;
-use crate::commands::actions::ActionStatus;
+use crate::commands::{self, actions::{insert_new_line, append_or_replace_string, append_string, insert_new_tab, ActionStatus}};
 use crate::compositor;
 use crate::current;
 use crate::document::DocumentId;
-use crate::graphemes::NEW_LINE;
 use crate::gutter;
 use crate::pane;
 use crate::panes::PaneId;
-use crate::ui::buffer::Buffer;
-use crate::ui::Position;
-use crate::ui::Rect;
+use crate::ui::{buffer::Buffer, Position, Rect};
 use crossterm::{
     cursor::SetCursorStyle,
     event::{KeyCode, KeyEvent},
@@ -78,10 +72,13 @@ impl EditorView {
                         EventResult::Consumed(None)
                     },
                     KeyCode::Enter => {
-                        ctx.editor.request_buffered_input(NEW_LINE);
+                        _ = insert_new_line(ctx);
                         EventResult::Consumed(None)
                     },
-                    KeyCode::Tab => todo!(),
+                    KeyCode::Tab => {
+                        _ = insert_new_tab(ctx);
+                        EventResult::Consumed(None)
+                    },
                     _ => EventResult::Ignored(None)
                 }
             }
@@ -94,10 +91,13 @@ impl EditorView {
                             result = EventResult::Consumed(None);
                         },
                         KeyCode::Enter => {
-                            ctx.editor.request_buffered_input(NEW_LINE);
+                            _ = insert_new_line(ctx);
                             result = EventResult::Consumed(None);
                         },
-                        KeyCode::Tab => todo!(),
+                        KeyCode::Tab => {
+                            _ = insert_new_tab(ctx);
+                            result = EventResult::Consumed(None);
+                        },
                         _ => {
                             if let KeymapResult::Found(f) = self.keymaps.get(&ctx.editor.mode, event) {
                                 match f(ctx) {
@@ -184,8 +184,7 @@ impl Component for EditorView {
             EventResult::Consumed(None)
         } else {
             match action_ctx.editor.mode {
-                Mode::Insert => self.handle_insert_mode_key_event(event, &mut action_ctx),
-                Mode::Replace => self.handle_insert_mode_key_event(event, &mut action_ctx),
+                Mode::Insert | Mode::Replace => self.handle_insert_mode_key_event(event, &mut action_ctx),
                 _ => self.handle_normal_mode_key_event(event, &mut action_ctx),
             }
         };

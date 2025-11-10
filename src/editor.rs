@@ -142,7 +142,7 @@ impl Editor {
                 Ok(_) => {
                     let size = format_size_units(doc.rope.byte_len());
                     let lines = doc.rope.line_len();
-                    doc.save();
+                    doc.set_last_saved();
                     self.set_status(format!("{} lines written ({})", lines, size));
                 },
                 Err(err) => {

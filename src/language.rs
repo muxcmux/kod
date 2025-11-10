@@ -12,6 +12,7 @@ use once_cell::sync::{Lazy, OnceCell};
 use regex::Regex;
 use serde::Deserialize;
 use syntax::{read_query, HighlightConfiguration, InjectionLanguageMarker, SHEBANG};
+use tree_sitter::Query;
 
 use crate::ui::theme::color;
 
@@ -45,6 +46,13 @@ pub struct Configuration {
     pub languages: Vec<LanguageConfiguration>,
     //#[serde(default)]
     //pub language_server: HashMap<String, LanguageServerConfiguration>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct IndentationConfiguration {
+    pub tab_width: usize,
+    pub unit: String,
 }
 
 #[derive(Deserialize)]
@@ -102,10 +110,10 @@ pub struct LanguageConfiguration {
     //    deserialize_with = "deserialize_lang_features"
     //)]
     //pub language_servers: Vec<LanguageServerFeatures>,
-    // pub indent: Option<IndentationConfiguration>,
+    pub indent: Option<IndentationConfiguration>,
 
-    // #[serde(skip)]
-    // pub(crate) indent_query: OnceCell<Option<Query>>,
+    #[serde(skip)]
+    pub(crate) indent_query: OnceCell<Option<Query>>,
     // #[serde(skip)]
     // pub(crate) textobject_query: OnceCell<Option<TextObjectQuery>>,
 
@@ -153,11 +161,11 @@ impl LanguageConfiguration {
             .clone()
     }
 
-    // pub fn indent_query(&self) -> Option<&Query> {
-    //     self.indent_query
-    //         .get_or_init(|| self.load_query("indents.scm"))
-    //         .as_ref()
-    // }
+    pub fn indent_query(&self) -> Option<&Query> {
+        self.indent_query
+            .get_or_init(|| self.load_query("indents.scm"))
+            .as_ref()
+    }
 
     // pub fn textobject_query(&self) -> Option<&TextObjectQuery> {
     //     self.textobject_query
@@ -172,23 +180,23 @@ impl LanguageConfiguration {
     //     &self.scope
     // }
 
-    // fn load_query(&self, kind: &str) -> Option<Query> {
-    //     let query_text = read_query(&self.language_id, kind);
-    //     if query_text.is_empty() {
-    //         return None;
-    //     }
-    //     let lang = &self.highlight_config.get()?.as_ref()?.language;
-    //     Query::new(lang, &query_text)
-    //         .map_err(|e| {
-    //             log::error!(
-    //                 "Failed to parse {} queries for {}: {}",
-    //                 kind,
-    //                 self.language_id,
-    //                 e
-    //             )
-    //         })
-    //         .ok()
-    // }
+    fn load_query(&self, kind: &str) -> Option<Query> {
+        let query_text = read_query(&self.language_id, kind);
+        if query_text.is_empty() {
+            return None;
+        }
+        let lang = &self.highlight_config.get()?.as_ref()?.language;
+        Query::new(lang, &query_text)
+            .map_err(|e| {
+                log::error!(
+                    "Failed to parse {} queries for {}: {}",
+                    kind,
+                    self.language_id,
+                    e
+                )
+            })
+            .ok()
+    }
 }
 
 pub struct Loader {

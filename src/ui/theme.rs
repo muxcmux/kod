@@ -216,6 +216,7 @@ pub static THEME: Lazy<Theme> = Lazy::new(|| {
         "ui.statusline.read_only" => "muted",
 
         "ui.multicursor" => {
+            "fg" => "blue",
             "mod" => "rev",
         },
         "ui.multicursor.insert" => {

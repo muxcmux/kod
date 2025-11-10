@@ -1,3 +1,5 @@
+use crop::RopeSlice;
+
 pub struct RopeCursor<'a> {
     slices: Vec<(usize, &'a str)>,
     total_slices: usize,
@@ -52,4 +54,12 @@ impl regex_cursor::Cursor for RopeCursor<'_> {
     fn offset(&self) -> usize {
         self.slices[self.index].0
     }
+}
+
+// Returns the char index of the first non whitespace
+// We can get away with enumerating chars instead of
+// graphemes here because we stop as soon as we hit a
+// non whitespace
+pub fn first_non_whitespace_char_index(slice: &RopeSlice<'_>) -> Option<usize> {
+    slice.chars().position(|c| !c.is_whitespace())
 }

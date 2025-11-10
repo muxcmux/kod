@@ -6,10 +6,11 @@ use std::cell::Cell;
 use std::borrow::Cow;
 
 use crop::Rope;
+use crate::indent::{auto_detect_indent_style, IndentStyle};
 use crate::selection::Selection;
 use crate::panes::PaneId;
 use crate::language::{syntax::{HighlightEvent, Syntax}, LanguageConfiguration, LANG_CONFIG};
-use crate::history::{Change, History, State, Transaction};
+use crate::history::{History, State, Transaction};
 use crate::graphemes::NEW_LINE_STR;
 
 use anyhow::{bail, Result};
@@ -41,6 +42,7 @@ pub struct Document {
     pub language: Option<Arc<LanguageConfiguration>>,
     pub syntax: Option<Syntax>,
     pub last_modified_at: SystemTime,
+    pub indent_style: IndentStyle,
     last_saved_revision: usize,
     selections: HashMap<PaneId, Selection>,
     history: Cell<History>,
@@ -60,6 +62,7 @@ impl Document {
             old_state: None,
             path: None,
             readonly: false,
+            indent_style: IndentStyle::Spaces(4),
             selections: HashMap::from([(pane_id, Selection::default())]),
             last_modified_at: SystemTime::now(),
             last_saved_revision: 0,
@@ -99,11 +102,17 @@ impl Document {
         self.language = LANG_CONFIG.language_config_for_path(path)
                             .or(LANG_CONFIG.language_config_for_shebang(self.rope.line(0)));
 
-        if let Some(lang) = &self.language {
+        if let Some(lang) = self.language() {
             if let Some(config) = lang.highlight_config() {
                 self.syntax = Syntax::new(self.rope.clone(), config);
             }
         }
+
+        self.indent_style = auto_detect_indent_style(&self.rope).unwrap_or_else(|| {
+            self.language()
+                .and_then(|config| config.indent.as_ref())
+                .map_or(IndentStyle::Spaces(4), |config| IndentStyle::from_str(&config.unit))
+        });
 
         Ok(self.hard_wrap_long_lines())
     }
@@ -119,7 +128,7 @@ impl Document {
 
         // TODO: handle transaction stuff otherwise we crash
         log::warn!("reloaded doc without transaction. undo/redo might cause a panic");
-        self.save();
+        self.set_last_saved();
 
         Ok(hard_wrapped)
     }
@@ -197,7 +206,7 @@ impl Document {
         current_revision
     }
 
-    pub fn save(&mut self) {
+    pub fn set_last_saved(&mut self) {
         self.last_saved_revision = self.get_current_revision();
         if let Some(path) = &self.path {
             self.last_modified_at = path.metadata()
@@ -221,17 +230,7 @@ impl Document {
         self.selections.insert(pane_id, selection);
     }
 
-    pub fn modify(&mut self, changes: Vec<Change>, sel: Selection) -> Option<Transaction> {
-        if self.readonly {
-            return None
-        }
-
-        let transaction = Transaction::change(&self.rope, changes.into_iter()).set_selection(sel);
-        self.apply(&transaction);
-        Some(transaction)
-    }
-
-    fn apply(&mut self, transaction: &Transaction) {
+    pub fn apply(&mut self, transaction: &Transaction) {
         if transaction.is_empty() {
             return
         }
@@ -252,6 +251,7 @@ impl Document {
         // Compose this transaction with the previous one
         self.transaction.set(t.compose(transaction.clone()));
 
+        // Redo the syntax highlighting with tree-sitter
         if let Some(syntax) = &mut self.syntax {
             let res = syntax.update(
                 old_doc,
@@ -299,8 +299,8 @@ impl Document {
         &'doc self,
         range: std::ops::Range<usize>,
     ) -> Box<dyn Iterator<Item = HighlightEvent> + 'doc> {
-        match self.syntax {
-            Some(ref syntax) => {
+        match self.syntax() {
+            Some(syntax) => {
                 let iter = syntax
                     // TODO: range doesn't actually restrict source, just highlight range
                     .highlight_iter(self.rope.byte_slice(..), Some(range), None)
@@ -317,4 +317,24 @@ impl Document {
             ),
         }
     }
+
+    pub fn language(&self) -> Option<&LanguageConfiguration> {
+        self.language.as_deref()
+    }
+
+    pub fn syntax(&self) -> Option<&Syntax> {
+        self.syntax.as_ref()
+    }
+
+    /// The width that the tab character is rendered at
+    pub fn tab_width(&self) -> usize {
+        self.language()
+            .and_then(|config| config.indent.as_ref())
+            .map_or(4, |config| config.tab_width) // fallback to 4 columns
+    }
+
+    // The width (in spaces) of a level of indentation.
+    // pub fn indent_width(&self) -> usize {
+    //     self.indent_style.indent_width(self.tab_width())
+    // }
 }

@@ -1,12 +1,13 @@
 /// Mostly copied from helix with the difference that
 /// this doesn't have a change set but operates with
-/// transactions straight away
+/// transactions straight away. Also everything is in
+/// bytes rather than chars
 use std::{num::NonZeroUsize, ops::Range};
 
 use crop::Rope;
 use smartstring::{LazyCompact, SmartString};
 use std::cmp::Ordering;
-use crate::selection::Selection;
+use crate::selection::{self, Selection};
 
 pub struct State {
     pub rope: Rope,
@@ -112,6 +113,7 @@ impl Transaction {
         self.operations.is_empty()
     }
 
+    // Generate a transaction from an iterator of changes
     pub fn change<I>(rope: &Rope, changes: I) -> Self
     where
         I: Iterator<Item = Change>
@@ -137,6 +139,16 @@ impl Transaction {
         operations.push(Retain(rope.byte_len() - last));
 
         Self { operations, ..Default::default() }
+    }
+
+    /// Generate a transaction with a change per cursor
+    pub fn change_by_selection(
+        rope: &Rope,
+        selection: &Selection,
+        change_fn: impl FnMut(&selection::Range) -> Change,
+    ) -> Self {
+        Self::change(rope, selection.ranges.iter().map(change_fn))
+            .set_selection(selection.clone())
     }
 
     pub fn set_selection(mut self, selection: Selection) -> Self {

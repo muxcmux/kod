@@ -4,8 +4,11 @@ use crop::{Rope, RopeSlice};
 use crossterm::event::KeyCode;
 
 use crate::components::files::Files;
-use crate::graphemes::{self, line_width, GraphemeCategory, NEW_LINE_STR};
-use crate::history::Change;
+use crate::document::Document;
+use crate::graphemes::{self, line_width, NEW_LINE_STR};
+use crate::history::{Change, Transaction};
+use crate::indent::indent_for_new_line;
+use crate::rope::first_non_whitespace_char_index;
 use crate::search::{self, SearchResult};
 use crate::selection::{self, cursor_at_byte, Cursor};
 use crate::textobject::{self, LongWords, LongWordsBackwards, TextObjectKind, Words, WordsBackwards};
@@ -446,10 +449,8 @@ pub fn goto_line_first_non_whitespace(ctx: &mut Context) -> ActionResult {
     let (pane, doc) = current!(ctx.editor);
     let sel = doc.selection(pane.id);
     doc.set_selection(pane.id, sel.transform(|range| {
-        for (i, g) in doc.rope.line(range.head.y).graphemes().enumerate() {
-            if GraphemeCategory::from(&g) != GraphemeCategory::Whitespace {
-                return range.move_to(&doc.rope, Some(i), None, &ctx.editor.mode);
-            }
+        if let Some(i) = first_non_whitespace_char_index(&doc.rope.line(range.head.y)) {
+            return range.move_to(&doc.rope, Some(i), None, &ctx.editor.mode);
         }
 
         range
@@ -822,35 +823,33 @@ pub fn redo(ctx: &mut Context) -> ActionResult {
 }
 
 fn insert_or_replace_buffered_string(
-    string: &str,
     ctx: &mut Context,
-    byte_range_fn: impl Fn(&selection::Range, &Rope) -> std::ops::Range<usize>,
+    change_fn: impl Fn(&selection::Range, &Document) -> Change,
 ) -> ActionResult {
     ensure_editable(ctx)?;
 
     let (pane, doc) = current!(ctx.editor);
-    let sel = doc.selection(pane.id).clone();
+    let sel = doc.selection(pane.id);
 
-    let mut changes = Vec::with_capacity(sel.ranges.len());
-    for range in sel.ranges.iter() {
-        let byte_range = byte_range_fn(range, &doc.rope);
-        changes.push((byte_range, Some(string.into())));
-    }
+    let transaction = Transaction::change_by_selection(&doc.rope, sel, |range| {
+        change_fn(range, &doc)
+    });
+
+    let sel = sel.clone();
 
     // Apply the changes to the doc, which returns the transaction.
     // Then use the transaction to find the bytes where insertions occured
+    doc.apply(&transaction);
     let mut byte_pos = vec![];
-    if let Some(t) = doc.modify(changes, sel.clone()) {
-        let mut byte = 0;
-        for op in t.operations {
-            match op {
-                crate::history::Operation::Retain(i) => byte += i,
-                crate::history::Operation::Insert(s) => {
-                    byte += s.len();
-                    byte_pos.push(byte);
-                },
-                _ => {}
-            }
+    let mut byte = 0;
+    for op in transaction.operations {
+        match op {
+            crate::history::Operation::Retain(i) => byte += i,
+            crate::history::Operation::Insert(s) => {
+                byte += s.len();
+                byte_pos.push(byte);
+            },
+            _ => {}
         }
     }
 
@@ -873,42 +872,98 @@ fn insert_or_replace_buffered_string(
 
 pub fn append_string(string: &str, ctx: &mut Context) -> ActionResult {
     let mode = ctx.editor.mode.clone();
-    insert_or_replace_buffered_string(string, ctx, |range, rope| {
-        range.byte_range(rope, &mode)
+    insert_or_replace_buffered_string(ctx, |range, doc| {
+        (range.byte_range(&doc.rope, &mode), Some(string.into()))
     })
 }
 
 pub fn append_or_replace_string(string: &str, ctx: &mut Context) -> ActionResult {
     let width = graphemes::width(string);
-    insert_or_replace_buffered_string(string, ctx, |range, rope| {
-        range.move_to(rope, Some(range.head.x + width), None, &Mode::Select)
-            .byte_range(rope, &Mode::Replace)
+    insert_or_replace_buffered_string(ctx, |range, doc| {
+        let range = range.move_to(&doc.rope, Some(range.head.x + width), None, &Mode::Select)
+            .byte_range(&doc.rope, &Mode::Replace);
+        (range, Some(string.into()))
     })
+}
+
+pub fn insert_new_line(ctx: &mut Context) -> ActionResult {
+    match ctx.editor.mode {
+        Mode::Insert => insert_or_replace_buffered_string(ctx, |range, doc| {
+            let indent = indent_for_new_line(
+                doc.language(),
+                doc.syntax(),
+                &doc.indent_style,
+                doc.tab_width(),
+                doc.rope.byte_slice(..),
+                range.head.y,
+                range.head.x,
+                range.head.y
+            );
+            let string = format!("{NEW_LINE_STR}{indent}");
+            (range.byte_range(&doc.rope, &Mode::Insert), Some(string.into()))
+        }),
+        Mode::Replace => insert_or_replace_buffered_string(ctx, |range, doc| {
+            let indent = indent_for_new_line(
+                doc.language(),
+                doc.syntax(),
+                &doc.indent_style,
+                doc.tab_width(),
+                doc.rope.byte_slice(..),
+                range.head.y,
+                range.head.x,
+                range.head.y
+            );
+            let string = format!("{NEW_LINE_STR}{indent}");
+            let width = graphemes::width(&string);
+            let range = range.move_to(&doc.rope, Some(range.head.x + width), None, &Mode::Select)
+                .byte_range(&doc.rope, &Mode::Replace);
+            (range, Some(string.into()))
+        }),
+        _ => unreachable!(),
+    }
 }
 
 pub fn insert_line_below(ctx: &mut Context) -> ActionResult {
     enter_insert_mode(ctx)?;
+    let (_, doc) = current!(ctx.editor);
+    let indent_style = doc.indent_style;
+    let tab_width = doc.tab_width();
 
-    insert_or_replace_buffered_string(NEW_LINE_STR, ctx, |range, rope| {
-        let offset = rope.byte_of_line(range.head.y) + rope.line(range.head.y).byte_len();
-        offset..offset
+    insert_or_replace_buffered_string(ctx, |range, doc| {
+        let indent = indent_for_new_line(&indent_style, tab_width, doc.byte_slice(..), range.head.y);
+        let string = format!("{NEW_LINE_STR}{indent}");
+        let offset = doc.byte_of_line(range.head.y) + doc.line(range.head.y).byte_len();
+        (offset..offset, Some(string.into()))
     })
 }
 
 pub fn insert_line_above(ctx: &mut Context) -> ActionResult {
     enter_insert_mode(ctx)?;
+    let (_, doc) = current!(ctx.editor);
+    let indent_style = doc.indent_style;
+    let tab_width = doc.tab_width();
 
-
-    insert_or_replace_buffered_string(NEW_LINE_STR, ctx, |range, rope| {
-        let offset = rope.byte_of_line(range.head.y);
-        offset..offset
+    insert_or_replace_buffered_string(ctx, |range, doc| {
+        let offset = doc.byte_of_line(range.head.y);
+        let indent = indent_for_new_line(&indent_style, tab_width, doc.byte_slice(..), range.head.y);
+        let string = format!("{indent}{NEW_LINE_STR}");
+        (offset..offset, Some(string.into()))
     })?;
 
     let (pane, doc) = current!(ctx.editor);
     let sel = doc.selection(pane.id);
-    doc.set_selection(pane.id, sel.transform(|range| range.move_to(&doc.rope, Some(0), Some(range.head.y.saturating_sub(1)), &ctx.editor.mode)));
+    doc.set_selection(pane.id, sel.transform(|range| range.move_to(&doc.rope, Some(usize::MAX), Some(range.head.y.saturating_sub(1)), &ctx.editor.mode)));
 
     Ok(())
+}
+
+pub fn insert_new_tab(ctx: &mut Context) -> ActionResult {
+    todo!()
+    // match ctx.editor.mode {
+    //     Mode::Insert => todo!(),
+    //     Mode::Replace => todo!(),
+    //     _ => unreachable!(),
+    // }
 }
 
 fn delete_byte_ranges(
@@ -948,15 +1003,16 @@ fn delete_byte_ranges(
 
     // Apply the changes to the doc, which returns the transaction.
     // Then use the transaction to find the bytes where deletions occured.
+    let transaction = Transaction::change(&doc.rope, changes.into_iter())
+        .set_selection(sel.clone());
+    doc.apply(&transaction);
     let mut byte_pos = vec![];
-    if let Some(t) = doc.modify(changes, sel.clone()) {
-        let mut byte = 0;
-        for op in t.operations {
-            match op {
-                crate::history::Operation::Retain(i) => byte += i,
-                crate::history::Operation::Delete(_) => byte_pos.push(byte),
-                _ => {}
-            }
+    let mut byte = 0;
+    for op in transaction.operations {
+        match op {
+            crate::history::Operation::Retain(i) => byte += i,
+            crate::history::Operation::Delete(_) => byte_pos.push(byte),
+            _ => {}
         }
     }
 
